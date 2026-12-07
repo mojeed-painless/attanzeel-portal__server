@@ -402,7 +402,7 @@ router.put('/:academicYear/:termName/:className/:studentId', authMiddleware, aut
         const username = user?.username || '';
         const department = user?.department || '';
 
-        const result = await Result.findOne({ academicYear: getAcademicYearQuery(academicYear) });
+        let result = await Result.findOne({ academicYear: getAcademicYearQuery(academicYear) });
         console.log('Existing result found:', !!result);
 
         if (!result) {
