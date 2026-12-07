@@ -388,6 +388,27 @@ router.put('/:academicYear/:termName/:className/:studentId', authMiddleware, aut
         const termName = decodeURIComponent(req.params.termName);
         const className = decodeURIComponent(req.params.className);
         const studentId = decodeURIComponent(req.params.studentId);
+
+        const requestingUser = await User.findById(req.user.id).select('role class classes');
+        if (!requestingUser) {
+            return res.status(404).json({ message: 'User not found' });
+        }
+
+        if (requestingUser.role !== 'admin') {
+            const assignedClasses = (Array.isArray(requestingUser.classes) && requestingUser.classes.length
+                ? requestingUser.classes
+                : requestingUser.class
+                    ? [requestingUser.class]
+                    : [])
+                .flatMap((assignedClass) => String(assignedClass).split(/[,;|]+/))
+                .map((assignedClass) => assignedClass.trim())
+                .filter(Boolean);
+
+            if (requestingUser.role !== 'staff' || !assignedClasses.includes(className.trim())) {
+                return res.status(403).json({ message: 'You are not assigned to edit results for this class' });
+            }
+        }
+
         const { scores: bodyScores, comments: bodyComments } = req.body;
 
         const scores = bodyScores && bodyScores.scores ? bodyScores.scores : bodyScores;

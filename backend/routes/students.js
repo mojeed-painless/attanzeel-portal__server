@@ -1,7 +1,84 @@
 const express = require('express');
 const User = require('../models/User');
+const { authMiddleware, authorize } = require('../middleware/auth');
 
 const router = express.Router();
+
+const PROMOTION_STEPS = [
+  { from: 'Play Group', to: 'Kindergarten 1' },
+  { from: 'Kindergarten 1', to: 'Kindergarten 2' },
+  { from: 'Kindergarten 2', to: 'Nursery 1' },
+  { from: 'Nursery 1', to: 'Nursery 2' },
+  { from: 'Nursery 2', to: 'Primary 1' },
+  { from: 'Primary 1', to: 'Primary 2' },
+  { from: 'Primary 2', to: 'Primary 3' },
+  { from: 'Primary 3', to: 'Primary 4' },
+  { from: 'Primary 4', to: 'Primary 5' },
+  { from: 'Primary 5', to: 'JSS 1' },
+  { from: 'JSS 1', to: 'JSS 2' },
+  { from: 'JSS 2', to: 'JSS 3' },
+  { from: 'JSS 3', to: 'SS 1', department: 'Science' },
+  { from: 'SS 1', to: 'SS 2' },
+  { from: 'SS 2', to: 'SS 3' },
+  { from: 'SS 3', to: 'Graduated', graduated: true },
+];
+
+/** Promote each student exactly one step based on their class at request time. */
+router.post('/promote', authMiddleware, authorize('admin'), async (req, res) => {
+  try {
+    const sourceClasses = PROMOTION_STEPS.map(({ from }) => from);
+    const students = await User.find({
+      role: 'student',
+      class: { $in: sourceClasses },
+    }).select('_id class').lean();
+
+    const studentsByClass = new Map(sourceClasses.map((className) => [className, []]));
+    students.forEach((student) => studentsByClass.get(student.class)?.push(student._id));
+
+    const transitionCounts = PROMOTION_STEPS.map(({ from, to, department, graduated }) => ({
+      from,
+      to,
+      graduated: Boolean(graduated),
+      count: studentsByClass.get(from).length,
+    }));
+
+    const operations = PROMOTION_STEPS.flatMap(({ from, to, department }) => {
+      const studentIds = studentsByClass.get(from);
+      if (!studentIds.length) return [];
+
+      return [{
+        updateMany: {
+          filter: { _id: { $in: studentIds }, role: 'student', class: from },
+          update: {
+            $set: {
+              class: to,
+              ...(department ? { department } : {}),
+            },
+          },
+        },
+      }];
+    });
+
+    const writeResult = operations.length ? await User.bulkWrite(operations) : null;
+    const graduatedCount = transitionCounts.find(({ graduated }) => graduated)?.count || 0;
+    const eligibleCount = transitionCounts.reduce((total, transition) => total + transition.count, 0);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Student promotion completed',
+      promotedCount: eligibleCount - graduatedCount,
+      graduatedCount,
+      updatedCount: writeResult?.modifiedCount || 0,
+      transitions: transitionCounts,
+    });
+  } catch (error) {
+    console.error('Promote students error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error promoting students',
+    });
+  }
+});
 
 /**
  * Get all students
