@@ -23,6 +23,25 @@ const PROMOTION_STEPS = [
   { from: 'SS 3', to: 'Graduated', graduated: true },
 ];
 
+const DEMOTION_STEPS = [
+  { from: 'Graduated', to: 'SS 3' },
+  { from: 'SS 3', to: 'SS 2' },
+  { from: 'SS 2', to: 'SS 1' },
+  { from: 'SS 1', to: 'JSS 3', clearDepartment: true },
+  { from: 'JSS 3', to: 'JSS 2' },
+  { from: 'JSS 2', to: 'JSS 1' },
+  { from: 'JSS 1', to: 'Primary 5' },
+  { from: 'Primary 5', to: 'Primary 4' },
+  { from: 'Primary 4', to: 'Primary 3' },
+  { from: 'Primary 3', to: 'Primary 2' },
+  { from: 'Primary 2', to: 'Primary 1' },
+  { from: 'Primary 1', to: 'Nursery 2' },
+  { from: 'Nursery 2', to: 'Nursery 1' },
+  { from: 'Nursery 1', to: 'Kindergarten 2' },
+  { from: 'Kindergarten 2', to: 'Kindergarten 1' },
+  { from: 'Kindergarten 1', to: 'Play Group' },
+];
+
 /** Promote each student exactly one step based on their class at request time. */
 router.post('/promote', authMiddleware, authorize('admin'), async (req, res) => {
   try {
@@ -76,6 +95,59 @@ router.post('/promote', authMiddleware, authorize('admin'), async (req, res) => 
     return res.status(500).json({
       success: false,
       message: 'Server error promoting students',
+    });
+  }
+});
+
+/** Demote each student exactly one step based on their class at request time. */
+router.post('/demote', authMiddleware, authorize('admin'), async (req, res) => {
+  try {
+    const sourceClasses = DEMOTION_STEPS.map(({ from }) => from);
+    const students = await User.find({
+      role: 'student',
+      class: { $in: sourceClasses },
+    }).select('_id class').lean();
+
+    const studentsByClass = new Map(sourceClasses.map((className) => [className, []]));
+    students.forEach((student) => studentsByClass.get(student.class)?.push(student._id));
+
+    const transitionCounts = DEMOTION_STEPS.map(({ from, to }) => ({
+      from,
+      to,
+      count: studentsByClass.get(from).length,
+    }));
+
+    const operations = DEMOTION_STEPS.flatMap(({ from, to, clearDepartment }) => {
+      const studentIds = studentsByClass.get(from);
+      if (!studentIds.length) return [];
+
+      const update = { $set: { class: to } };
+      if (clearDepartment) update.$unset = { department: 1 };
+
+      return [{
+        updateMany: {
+          filter: { _id: { $in: studentIds }, role: 'student', class: from },
+          update,
+        },
+      }];
+    });
+
+    const writeResult = operations.length ? await User.bulkWrite(operations) : null;
+    const demotedCount = transitionCounts.reduce((total, transition) => total + transition.count, 0);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Student demotion completed',
+      demotedCount,
+      updatedCount: writeResult?.modifiedCount || 0,
+      unchangedCount: await User.countDocuments({ role: 'student', class: 'Play Group' }),
+      transitions: transitionCounts,
+    });
+  } catch (error) {
+    console.error('Demote students error:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Server error demoting students',
     });
   }
 });
